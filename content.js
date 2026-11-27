@@ -3,7 +3,11 @@
   let activeKey = '', loaded = null, loading = false, loadError = '', fallback;
   let panelClosed = false;
   const saved = new Map();
-  const send = msg => chrome.runtime.sendMessage({...msg, pageUrl: location.href});
+  const summaryTitle = () => document.querySelector('[class*="_gameInfoTitle_"]')?.textContent.trim();
+  const send = msg => chrome.runtime.sendMessage({...msg, pageUrl: location.href, summaryTitle: summaryTitle()});
+  chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (sender.id === chrome.runtime.id && msg.type === 'SAVE_TRACE') console.info(msg.line);
+  });
   function buttonFor(number) {
     const button = document.createElement('button');
     button.type = 'button';
@@ -17,10 +21,21 @@
     button.addEventListener('click', async event => {
       event.preventDefault(); event.stopPropagation();
       const key = activeKey;
+      const traceId = crypto.randomUUID().slice(0, 8);
+      const started = Date.now();
+      const prefix = `[Round Saver] [${traceId}] round ${number}`;
+      console.info(`${prefix} · sending save request (v${chrome.runtime.getManifest().version})`);
       button.disabled = true; button.textContent = 'Saving…';
+      status(`Saving round ${number}…`);
+      let timer;
       try {
-        const result = await send({type: 'SAVE_ROUND', number});
+        const response = send({type: 'SAVE_ROUND', number, traceId});
+        const timeout = new Promise((_, reject) => {
+          timer = setTimeout(() => reject(new Error('Round Saver did not confirm the save. Reload the extension and refresh the summary, then retry.')), 65000);
+        });
+        const result = await Promise.race([response, timeout]);
         if (!result?.ok) throw new Error(result?.error || 'Reload this page after updating the extension.');
+        console.info(`${prefix} +${Date.now() - started}ms · reply received (${result.duplicate ? 'already in JSON' : 'saved'})`);
         if (key !== activeKey) return;
         const label = result.duplicate ? '✓ Already in JSON' : '✓ Saved';
         saved.set(number, label);
@@ -28,8 +43,11 @@
         const match = result.duplicateMatch;
         const details = match ? ` · entry ${match.entry} · ${match.lat}, ${match.lng} · panorama ${match.panoId || 'no ID'}` : '';
         status(`Round ${number}: ${result.duplicate ? 'already in' : 'saved to'} ${result.name} · ${result.count} locations${details}`);
-      } catch (e) { if (key === activeKey) {button.textContent = 'Retry save'; button.title = e.message; status(e.message, true);} }
-      finally { button.disabled = false; }
+      } catch (e) {
+        console.error(`${prefix} +${Date.now() - started}ms · ${e.name}: ${e.message}`);
+        if (key === activeKey) {button.textContent = 'Retry save'; button.title = e.message; status(e.message, true);}
+      }
+      finally { clearTimeout(timer); button.disabled = false; }
     });
     return button;
   }
@@ -55,7 +73,7 @@
       panelClosed = false; panel.hidden = false; reopen.hidden = true; close.focus();
     };
     const title = document.createElement('strong'); title.textContent = 'Round Saver';
-    const settings = document.createElement('button'); settings.textContent = 'Map file'; settings.type = 'button';
+    const settings = document.createElement('button'); settings.textContent = 'Map files'; settings.type = 'button';
     settings.onclick = () => send({type: 'OPEN_SETTINGS'}).catch(e => status(e.message, true));
     const retry = document.createElement('button'); retry.textContent = 'Reload rounds'; retry.type = 'button';
     retry.onclick = () => { loaded = null; loadError = ''; tick(); };
@@ -66,17 +84,27 @@
   }
   function mount() {
     if (!loaded) return;
-    // CSS-module prefixes survive the hashed suffix changing between site builds.
-    const cards = [...document.querySelectorAll('[class*="duel-breakdown_roundItem__"]')];
+    const sidebar = document.querySelector('ul[class*="_roundsList_"]');
+    const cards = document.querySelectorAll(
+      'ul[class*="_roundsList_"] > li[class*="_roundItem_"], [class*="duel-breakdown_roundItem__"]'
+    );
+    for (const id of ['grs-panel', 'grs-reopen']) {
+      document.getElementById(id).classList.toggle('grs-left', Boolean(sidebar));
+    }
+    const matched = new Set();
     for (const card of cards) {
-      const label = card.querySelector('[class*="roundNumber__"]');
+      const label = card.querySelector('[class*="_roundNumber_"], [class*="roundNumber__"]');
       const number = Number(label?.textContent.match(/\d+/)?.[0]);
-      if (!number || !loaded.some(r => r.number === number) || card.querySelector('.grs-save')) continue;
+      if (!number || !loaded.some(r => r.number === number)) continue;
+      matched.add(number);
+      const existing = card.querySelector('.grs-save');
+      if (existing?.dataset.grsRound === String(number)) continue;
+      existing?.remove();
       card.classList.add('grs-round');
       card.append(buttonFor(number)); // A sibling, never nested inside the site's round button.
     }
     // Classic layouts vary. A separate labeled list also covers future Duels layout changes.
-    if (!cards.length && !document.getElementById('grs-round-list')) {
+    if (matched.size < loaded.length && !document.getElementById('grs-round-list')) {
       fallback = document.createElement('div'); fallback.id = 'grs-round-list';
       for (const r of loaded) {
         const row = document.createElement('div'); row.className = 'grs-fallback-row';
@@ -84,7 +112,7 @@
         row.append(label, buttonFor(r.number)); fallback.append(row);
       }
       document.getElementById('grs-panel').append(fallback);
-    } else if (cards.length) { fallback?.remove(); fallback = null; }
+    } else if (matched.size === loaded.length) { fallback?.remove(); fallback = null; }
   }
   async function tick() {
     const route = RoundSaver.summaryRoute(location.href);
@@ -103,7 +131,8 @@
         if (key !== activeKey) return;
         if (!result?.ok) throw new Error(result?.error || 'Reload the page to connect the extension.');
         loaded = result.rounds;
-        status('Choose “Map file” once, then save any round.');
+        const destination = RoundSaver.destinations[result.mode || RoundSaver.namedDestination(summaryTitle())];
+        status(destination ? `Rounds save to your ${destination.label} JSON.` : 'Automatic saving supports No Move, Turbo, and NMPZ.');
       } catch (e) { if (key === activeKey) { loadError = e.message; status(loadError, true); } }
       finally { if (key === activeKey) loading = false; }
     }

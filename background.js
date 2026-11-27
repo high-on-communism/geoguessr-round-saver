@@ -3,6 +3,40 @@ const cache = new Map();
 async function openSettings() {
   await chrome.runtime.openOptionsPage();
 }
+async function saveToMap(destination, location, trace = () => {}) {
+  let step = 'waiting for another map operation';
+  trace(step);
+  const deadline = AbortSignal.timeout(30000);
+  let onTimeout;
+  const timeout = new Promise((_, reject) => {
+    onTimeout = () => reject(new Error(`Save unconfirmed while ${step}. Reopen “Map files”, check the connection, then retry.`));
+    deadline.addEventListener('abort', onTimeout, {once: true});
+  });
+  const stage = next => {
+    deadline.throwIfAborted();
+    step = next;
+    trace(next);
+  };
+  const read = promise => Promise.race([promise, timeout]);
+  try {
+    const operation = navigator.locks.request('map-file-write', {signal: deadline}, async () => {
+      stage('opening the selected map');
+      const handle = await read(MapDB.get(destination.key, trace));
+      if (!handle) throw new Error(`Choose the ${destination.label} JSON in “Map files”, then retry this round.`);
+      return RoundSaver.appendLocation(handle, location, backup => MapDB.set('backup', backup, trace), stage, read);
+    });
+    // Report a stalled operation without releasing the lock during a pending commit.
+    return await Promise.race([timeout, operation]);
+  } catch (error) {
+    if (error.name === 'NotAllowedError' || error.name === 'SecurityError') {
+      trace(`${error.name} while ${step}`);
+      throw new Error(`Chrome denied access to the ${destination.label} file. Open “Map files”, click “Reconnect” for that file, then retry.`);
+    }
+    throw error;
+  } finally {
+    deadline.removeEventListener('abort', onTimeout);
+  }
+}
 chrome.action.onClicked.addListener(openSettings);
 async function roundsFor(route) {
   const key = route.type + '/' + route.id;
@@ -22,8 +56,9 @@ async function roundsFor(route) {
   if (route.type === 'duels' && typeof game.status === 'string' && !['finished', 'completed', 'ended'].includes(game.status.toLowerCase())) throw new Error('This duel has not finished.');
   const rounds = RoundSaver.extractRounds(data, route.type);
   if (cache.size >= 20) cache.delete(cache.keys().next().value);
-  cache.set(key, rounds);
-  return rounds;
+  const summary = {rounds, mode: RoundSaver.gameDestination(game)};
+  cache.set(key, summary);
+  return summary;
 }
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   // sender.url can retain the document's original URL after SPA navigation.
@@ -33,17 +68,33 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     route = sender.tab && RoundSaver.summaryRoute(msg.pageUrl || sender.tab.url || sender.url);
   } catch { return; }
   if (sender.id !== chrome.runtime.id || !route) return;
+  const started = Date.now();
+  const trace = detail => {
+    if (msg.type !== 'SAVE_ROUND') return;
+    const line = `[Round Saver] [${msg.traceId || 'legacy'}] round ${msg.number} +${Date.now() - started}ms · worker · ${detail}`;
+    console.info(line);
+    if (sender.tab.id != null) {
+      chrome.tabs.sendMessage(sender.tab.id, {type: 'SAVE_TRACE', line}, {frameId: sender.frameId ?? 0}).catch(() => {});
+    }
+  };
   (async () => {
     if (msg.type === 'OPEN_SETTINGS') { await openSettings(); return {}; }
-    if (msg.type === 'LOAD_ROUNDS') return {rounds: await roundsFor(route)};
+    if (msg.type === 'LOAD_ROUNDS') return await roundsFor(route);
     if (msg.type !== 'SAVE_ROUND' || !Number.isInteger(msg.number)) throw new Error('Invalid request.');
-    const round = (await roundsFor(route)).find(r => r.number === msg.number);
+    trace('request received, loading round data');
+    const {rounds, mode} = await roundsFor(route);
+    const destination = RoundSaver.destinations[mode || RoundSaver.namedDestination(msg.summaryTitle)];
+    if (!destination) throw new Error('Could not identify this game as No Move, Turbo, or NMPZ. Nothing was saved.');
+    trace(`selected ${destination.label} destination`);
+    const round = rounds.find(r => r.number === msg.number);
     if (!round?.location) throw new Error(round?.error || 'This round is unavailable.');
-    return navigator.locks.request('map-file-write', async () => {
-      const handle = await MapDB.get('handle');
-      if (!handle) throw new Error('Choose your JSON first: click “Map file”, select a file, then retry this round.');
-      return RoundSaver.appendLocation(handle, round.location, backup => MapDB.set('backup', backup));
-    });
-  })().then(result => reply({ok: true, ...result})).catch(error => reply({ok: false, error: error.message || String(error)}));
+    return saveToMap(destination, round.location, trace);
+  })().then(result => {
+    trace('sending success reply');
+    reply({ok: true, ...result});
+  }).catch(error => {
+    trace(`${error.name}: ${error.message || String(error)}`);
+    reply({ok: false, error: error.message || String(error)});
+  });
   return true;
 });

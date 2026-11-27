@@ -18,6 +18,30 @@
     }
     return value;
   }
+  const destinations = {
+    standard: {key: 'handle', label: 'No Move / Turbo'},
+    nmpz: {key: 'handle-nmpz', label: 'NMPZ'}
+  };
+  function namedDestination(value) {
+    if (typeof value !== 'string') return null;
+    const mode = value.toLowerCase().replace(/^(?:team\s+)?duels?\s*[-–—:]\s*/, '').replace(/[\s,_-]/g, '');
+    if (['nmpz', 'nmpzduels', 'nomovenopannozoom', 'nomovingnopanningnozooming'].includes(mode)) return 'nmpz';
+    if (['nomove', 'nomoveduels', 'nomoving', 'turbo'].includes(mode)) return 'standard';
+    return null;
+  }
+  function gameDestination(game) {
+    const options = game.options ?? {};
+    if (game.isTurbo === true || options.isTurbo === true) return 'standard';
+    const named = [game.mode, game.gameMode, options.mode, options.gameMode, game.movementOptions, options.movementOptions]
+      .map(namedDestination).find(Boolean);
+    if (named) return named;
+    const rules = options.movementOptions ?? game.movementOptions ?? game.gameSettings ?? game;
+    if (rules.forbidMoving === true) {
+      if (rules.forbidRotating === true && rules.forbidZooming === true) return 'nmpz';
+      if (rules.forbidRotating === false && rules.forbidZooming === false) return 'standard';
+    }
+    return null;
+  }
   function locationOf(p) {
     if (!p || typeof p.lat !== 'number' || typeof p.lng !== 'number' ||
         !Number.isFinite(p.lat) || !Number.isFinite(p.lng) || Math.abs(p.lat) > 90 || Math.abs(p.lng) > 180) {
@@ -63,12 +87,17 @@
     // different locations. Keep distinct panoramas at matching coordinates.
     return sameCoordinates && (!(pa && pb) || pa === pb);
   }
-  async function appendLocation(handle, location, backup) {
+  async function appendLocation(handle, location, backup, stage = () => {}, read = promise => promise) {
     const clean = locationOf(location);
-    if (await handle.queryPermission({mode: 'readwrite'}) !== 'granted') {
-      throw new Error('File access needs approval. Click “Map file” and then “Reconnect”, then retry this round.');
-    }
-    const original = await (await handle.getFile()).text();
+    // Reading and writing enforce the handle's current permissions themselves.
+    stage('reading the map');
+    const readMap = async () => {
+      const file = await read(handle.getFile());
+      stage(`reading JSON text (${file.size} bytes)`);
+      return read(file.text());
+    };
+    const original = await readMap();
+    stage('parsing map and checking for duplicate location');
     const {doc, coordinates} = parseMap(original);
     const matchIndex = coordinates.findIndex(p => sameLocation(p, clean));
     if (matchIndex !== -1) return {
@@ -76,12 +105,17 @@
       duplicateMatch: {entry: matchIndex + 1, lat: clean.lat, lng: clean.lng, panoId: clean.panoId}
     };
     coordinates.push(clean);
+    stage('backing up the map');
     await backup({text: original, name: handle.name, savedAt: new Date().toISOString()});
     // Detect edits made while preparing the update. Browser commits on close.
-    if (await (await handle.getFile()).text() !== original) throw new Error('The map changed during saving. Please retry.');
+    stage('checking the map for changes');
+    if (await readMap() !== original) throw new Error('The map changed during saving. Please retry.');
+    stage('opening the map for writing');
     const stream = await handle.createWritable();
     try {
+      stage('writing the map');
       await stream.write(JSON.stringify(doc, null, 2) + '\n');
+      stage('finishing the file write');
       await stream.close();
     } catch (e) {
       try { await stream.abort(); } catch {}
@@ -89,7 +123,7 @@
     }
     return {duplicate: false, count: coordinates.length, name: handle.name};
   }
-  const api = {summaryRoute, decodePano, locationOf, extractRounds, parseMap, sameLocation, appendLocation};
+  const api = {summaryRoute, decodePano, locationOf, extractRounds, parseMap, sameLocation, appendLocation, destinations, gameDestination, namedDestination};
   root.RoundSaver = api;
   if (typeof module !== 'undefined') module.exports = api;
 })(globalThis);

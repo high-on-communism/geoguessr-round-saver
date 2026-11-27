@@ -1,6 +1,6 @@
 # GeoGuessr Round Saver
 
-A Chrome extension that adds **+ Save to JSON** to completed Duels round cards. It updates a chosen local map-making.app export in place. Classic `/results/...` pages get a labeled round list in the extension panel.
+A Chrome extension that adds **+ Save to JSON** to completed Duels round cards. It saves No Move and Turbo rounds to one local map-making.app export and NMPZ rounds to another. Classic `/results/...` pages get a labeled round list in the extension panel.
 
 ## Install (no build tools required)
 
@@ -9,16 +9,18 @@ A Chrome extension that adds **+ Save to JSON** to completed Duels round cards. 
 3. Turn on **Developer mode** at the top right.
 4. Click **Load unpacked** and select the `geoguessr-round-saver` folder containing `manifest.json`.
 5. Click the extension in Chrome's Extensions menu to open its setup page.
-6. Click **Choose existing file**, select your map export, and allow editing. Files with no extension work. Alternatively, click **Create new map**.
+6. Click **Choose existing file**, select the export for that mode, and allow editing. Repeat for the other mode with a different file. Files with no extension work. Alternatively, click **Create new map**.
 7. Reload any already-open GeoGuessr summary page.
 
 ## Use
+
+Your previously selected map is used for No Move / Turbo. Connect a second file for NMPZ. Games with other or unidentified movement modes cannot be saved.
 
 Finish a game and open its summary. Click **+ Save to JSON** next to any round. A **Saved** message means the write completed. **Already in JSON** means that panorama is already present. You can close the setup tab after selecting the file.
 
 The saved location is the actual panorama, with its starting heading, pitch, and zoom, rather than a player's guess or the camera's replay position. Import the resulting JSON manually into map-making.app. The extension does not upload anything automatically.
 
-Chrome may expire file permission after restarting or a period of inactivity. Click **Map file**, then **Reconnect**, allow editing, and retry the round. Picking a new file changes the destination for subsequent saves.
+If a save times out while reading the map or Chrome asks for permission again, open **Map files** and click **Reconnect** for that mode. Select the existing JSON again, allow editing, and wait for the connected location count before retrying the round.
 
 ## Data handling
 
@@ -44,7 +46,7 @@ Chrome may expire file permission after restarting or a period of inactivity. Cl
 
 ## Troubleshooting
 
-- **No buttons:** reload after installing, ensure you are on a supported completed summary route, and look for the Round Saver panel at the bottom right.
+- **No buttons:** reload after installing, ensure you are on a supported completed summary route, and look for the Round Saver panel near the bottom of the page.
 - **HTTP error:** sign in to GeoGuessr, reload the page, then click Reload rounds. The game must be accessible to your account.
 - **File access needs approval:** reconnect from the setup page; saving is never reported as successful until the file stream has closed.
 - **Invalid map:** choose a map-making.app JSON export with a `customCoordinates` array. The filename extension itself does not matter.
